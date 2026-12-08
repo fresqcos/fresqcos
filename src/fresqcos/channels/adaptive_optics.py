@@ -1,5 +1,9 @@
-    """Module to calculate AO phase variance (to complete)
-    """
+"""Module to calculate AO phase variance (to complete)
+"""
+
+from fresqcos.channels.atmosphere import Atmosphere
+from fresqcos.telescopes import Transmitter, Receiver
+from fresqcos.channels.stations import TransmitterStation, ReceiverStation
 
 import math
 import numpy as np 
@@ -12,6 +16,31 @@ FloatArray = NDArray[np.float64]
 
 
 #AO error budget (functions for now - put in class later)
+
+def turbulent_phase_variance(rx_station,atmosphere,sum=False,zenith_angle=0,j_min=2,nb_rep=300):  
+    fac_elevation = np.round(1/np.cos(np.deg2rad(zenith_angle)),3)
+    
+    dh = atmosphere.cn2_altitudes[1:] -  atmosphere.cn2_altitudes[:-1]
+    cn2dh = atmosphere.cn2_profile(atmosphere.cn2_altitudes)[:-1] * dh * fac_elevation
+    profil_h = atmosphere.cn2_altitudes[:-1] * fac_elevation
+    
+    z1,z2 = np.inf,np.inf
+    dr,dtheta = relative_position(np.array([0,0]),np.array([0,0]),profil_h,0, np.copy(cn2dh)*0, np.copy(cn2dh)*0)
+
+  #  var_ai = (Matrices_spatio_temporal_covar_fast_exact(rx_station.receiver._telescope_diam, 2*np.pi/rx_station.receiver._wavelength, atmosphere._outer_scale, profil_h, cn2dh, nb_rep, dr, dtheta, z1, z2,cov=True, diag=True,Phase=True, nech=3_000))[1:]
+    
+    var_ai = phase_variance_diag_fast(
+    rx_station.receiver._telescope_diam, 2*np.pi/rx_station.receiver._wavelength, atmosphere._outer_scale, profil_h, cn2dh,
+    nb_rep, z1,
+    j_min=j_min,
+    nech=5000,
+    per_layer=False)
+    
+    if sum:
+        return np.sum(var_ai)
+    
+    return var_ai
+
 def fitting_error(NOA_corr,DOGS):
     pass
 
@@ -221,10 +250,257 @@ class _CovarCache:
 # Global cache instance (you can also pass your own)
 _COVAR_CACHE = _CovarCache()
 
+def _Matrices_spatio_temporal_covar_diag(
+    dpup, k0, L0, profil_h, cn2dh, nb, dr, dtheta, z1, z2,
+    cov=False, Phase=False,nech=10_000, chunk_size=None,
+    cache=None
+):
+    """
+    Compute only the diagonal Zernike covariance terms.
+
+    Returns
+    -------
+    cov=False:
+        F_h_1, F_h_2, F_h_3 : (nb, Z)
+
+    cov=True:
+        AIAJ, BIBJ, AIBJ : (nb,)
+    """
+
+    # ---- Zernike indices ----
+    j_idx = np.arange(1, nb + 1)
+    n, m = zernIndex_array(j_idx)
+
+    # ---- Frequency grid ----
+    fy = np.logspace(-4, 3, num=nech)
+    k_full = 2.0 * np.pi * fy
+
+    dk_full = np.roll(k_full, -1) - k_full
+
+    k = k_full[:-1]
+    dk = dk_full[:-1]
+
+    K = k.size
+
+    # ---- Atmospheric layers ----
+    zmax = min(z1, z2)
+    zmask = np.asarray(profil_h) < zmax
+
+    zz = np.asarray(profil_h)[zmask]
+    cn2 = np.asarray(cn2dh)[zmask]
+
+    Z = zz.size
+
+    if Z == 0:
+        shape = (nb,) if cov else (nb, 0)
+        return tuple(np.zeros(shape) for _ in range(3))
+
+    # ---- Geometry ----
+    dr = np.asarray(dr).reshape(-1)
+    dtheta = np.asarray(dtheta).reshape(-1)
+
+    if dr.size != Z or dtheta.size != Z:
+        raise ValueError(
+            "dr and dtheta must have length Z."
+        )
+
+    r = dpup / 2.0
+
+    # ---- Cache ----
+    cache = _COVAR_CACHE if cache is None else cache
+    cache.prepare(n, m, k)
+
+    n_orders = cache.n_orders
+    Jn_k = cache.Jn_k
+
+    n_to_row = {
+        int(order): i
+        for i, order in enumerate(n_orders)
+    }
+
+    n_rows = np.array([
+        n_to_row[int(ni + 1)]
+        for ni in n
+    ])
+
+    # ---- Diagonal pair coefficients ----
+    # n1 = n2 = n, m1 = m2 = m
+
+    exp_half = n - m
+
+    sign = (-1.0) ** exp_half
+
+    pair_i = (
+        5.20
+        * (n + 1)
+        * sign
+        * k0**2
+    )
+
+    # ---- Orientation factors ----
+    S1 = np.empty((nb, Z))
+    S2 = np.empty((nb, Z))
+
+    for i in range(nb):
+
+        try:
+            s1 = S1_orientation(
+                i + 1, i + 1,
+                m[i], m[i],
+                dtheta, dr
+            )
+        except TypeError:
+            s1 = S1_orientation(
+                i + 1, i + 1,
+                m[i], m[i],
+                dtheta
+            )
+
+        try:
+            s2 = S2_orientation(
+                i + 1, i + 1,
+                m[i], m[i],
+                dtheta, dr
+            )
+        except TypeError:
+            s2 = S2_orientation(
+                i + 1, i + 1,
+                m[i], m[i],
+                dtheta
+            )
+
+        S1[i] = np.asarray(s1).reshape(-1)
+        S2[i] = np.asarray(s2).reshape(-1)
+
+    # ---- Outputs ----
+    F_h_1 = np.zeros((nb, Z))
+    F_h_2 = np.zeros((nb, Z))
+    F_h_3 = np.zeros((nb, Z))
+
+    # ---- Chunking ----
+    if chunk_size is None or chunk_size <= 0 or chunk_size >= K:
+        chunk_size = K
+
+    denom_K = k * (L0 / (2.0 * np.pi))
+    k_pow_K = k ** (-14.0 / 3.0)
+
+    # ---- Main calculation ----
+    with np.errstate(
+        over='ignore',
+        under='ignore',
+        divide='ignore',
+        invalid='ignore'
+    ):
+
+        for iz in range(Z):
+
+            r1 = r * (1.0 - zz[iz] / z1)
+            r2 = r * (1.0 - zz[iz] / z2)
+
+            om = r2 / r1
+
+            kolmo_K = (
+                1.0 + (r1 / denom_K)**2
+            ) ** (-11.0 / 6.0)
+
+            wk_K = k_pow_K * kolmo_K * dk
+
+            pair_r15 = pair_i * r1**(5.0 / 3.0)
+
+            acc1 = np.zeros(nb)
+            acc2 = np.zeros(nb)
+            acc3 = np.zeros(nb)
+
+            for start in range(0, K, chunk_size):
+
+                stop = min(start + chunk_size, K)
+                sl = slice(start, stop)
+
+                k_c = k[sl]
+                wk_c = wk_K[sl]
+
+                # Radial Bessel functions
+                Jn1 = Jn_k[n_rows, sl]
+
+                Jn2 = jv(
+                    (n + 1)[:, None],
+                    (om * k_c)[None, :]
+                )
+
+                # Angular Bessel functions
+                # m1 + m2 = 2m
+                # |m1 - m2| = 0
+
+                arg_m = k_c * dr[iz] / r1
+
+                Jmp = jv(
+                    (2 * m)[:, None],
+                    arg_m[None, :]
+                )
+
+                Jmm = jv(0, arg_m)
+
+                # Angular factor
+                ang = (
+                    S1[:, iz, None] * Jmp
+                    + S2[:, iz, None] * Jmm[None, :]
+                ) / om
+
+                # Core integrand (nb, Kc)
+                core = (
+                    pair_r15[:, None]
+                    * ang
+                    * Jn1
+                    * Jn2
+                    * wk_c[None, :]
+                )
+
+                # Fresnel terms
+                f1, f2, f3 = fresnel2(
+                    zz[iz],
+                    k_c,
+                    r1,
+                    k0
+                )
+
+                # Integrate over frequency
+                acc1 += np.sum(
+                    core * f1[None, :],
+                    axis=1
+                )
+
+                acc2 += np.sum(
+                    core * f2[None, :],
+                    axis=1
+                )
+
+                acc3 += np.sum(
+                    core * f3[None, :],
+                    axis=1
+                )
+
+            F_h_1[:, iz] = acc1
+            F_h_2[:, iz] = acc2
+            F_h_3[:, iz] = acc3
+
+    # ---- Return ----
+    if cov:
+
+        AIAJ = F_h_1 @ cn2
+        BIBJ = F_h_2 @ cn2
+        AIBJ = F_h_3 @ cn2
+        
+        if Phase:
+            return AIAJ
+
+        return AIAJ, BIBJ, AIBJ
+
+    return F_h_1, F_h_2, F_h_3
+
 
 def Matrices_spatio_temporal_covar_fast_exact(
     dpup, k0, L0, profil_h, cn2dh, nb, dr, dtheta, z1, z2,
-    cov=False, diag=False, nech=10_000,
+    cov=False, diag=False, Phase=False, nech=10_000,
     chunk_size=None,           # e.g., 4096 or 8192 to limit memory; None = all K
     symmetrize=False,          # enforce (i,j) symmetry after integration
     cache: _CovarCache = None  # pass a cache to reuse across calls; defaults to global
@@ -265,8 +541,13 @@ def Matrices_spatio_temporal_covar_fast_exact(
         AIAJ, BIBJ, AIBJ    : arrays (nb, nb)
     """
     if diag:
-        # This path targets full matrix; diag=True unused.
-        pass
+        return _Matrices_spatio_temporal_covar_diag(dpup=dpup, k0=k0, L0=L0,profil_h=profil_h, cn2dh=cn2dh, nb=nb, dr=dr, dtheta=dtheta,
+        z1=z1,
+        z2=z2,
+        cov=cov,Phase=Phase,
+        nech=nech,
+        chunk_size=chunk_size,
+        cache=cache)
 
     # ---- Zernike indices (j=1..nb) ----
     j_idx = np.arange(1, nb + 1)
@@ -463,9 +744,15 @@ def Matrices_spatio_temporal_covar_fast_exact(
             AIAJ = 0.5 * (AIAJ + AIAJ.T)
             BIBJ = 0.5 * (BIBJ + BIBJ.T)
             AIBJ = 0.5 * (AIBJ + AIBJ.T)
-        return AIAJ, BIBJ, AIBJ
+        if Phase:
+            return AIAJ
+        else:
+            return AIAJ, BIBJ, AIBJ
     else:
-        return F_h_1, F_h_2, F_h_3
+        if Phase:
+            return F_h_1 
+        else:
+            return F_h_1, F_h_2, F_h_3
     
 
 def Full_calculation_aniso(pos1_angular,pos2_angular,z1,z2,profil_h,nb,dpup,k0,L0,Delta_t=0,nech=3000):
@@ -498,3 +785,187 @@ def Full_calculation_aniso(pos1_angular,pos2_angular,z1,z2,profil_h,nb,dpup,k0,L
 
 
 
+def phase_variance_diag_fast(
+    dpup, k0, L0, profil_h, cn2dh,
+    nb, z1,
+    j_min=2, j_max=None,
+    nech=3000,
+    per_layer=False
+):
+    """
+    Fast calculation of diagonal Zernike phase variances.
+
+    Assumptions
+    -----------
+    - Zero angular separation (dr = 0)
+    - Autocovariance (z1 = z2)
+    - Isotropic von Karman turbulence
+    - Same Fresnel filtering as the original covariance code
+
+    Parameters
+    ----------
+    dpup : float
+        Pupil diameter [m].
+    k0 : float
+        Optical wavenumber [rad/m].
+    L0 : float
+        Turbulence outer scale [m].
+    profil_h : array
+        Atmospheric layer altitudes [m].
+    cn2dh : array
+        Integrated Cn2 per layer.
+    nb : int
+        Maximum Noll index.
+    z1 : float
+        Propagation distance [m].
+    j_min : int
+        First Noll index (inclusive).
+    j_max : int or None
+        Last Noll index (inclusive).
+        Defaults to nb.
+    nech : int
+        Number of frequency samples.
+    per_layer : bool
+        If True, return the contribution of each atmospheric layer.
+
+    Returns
+    -------
+    per_layer=False:
+        modal_variances : (N,)
+
+    per_layer=True:
+        modal_variances : (N, Z)
+
+    where N = j_max - j_min + 1.
+
+    Variances are in rad^2.
+    """
+
+    # --------------------------------------------------
+    # 1. Select Zernike modes
+    # --------------------------------------------------
+
+    if j_max is None:
+        j_max = nb
+
+    if not (1 <= j_min <= j_max <= nb):
+        raise ValueError(
+            "Require 1 <= j_min <= j_max <= nb."
+        )
+
+    j_idx = np.arange(j_min, j_max + 1)
+
+    n, m = zernIndex_array(j_idx)
+
+    # Unique radial orders
+    n_unique, inverse = np.unique(
+        n, return_inverse=True
+    )
+
+    # --------------------------------------------------
+    # 2. Atmospheric layers
+    # --------------------------------------------------
+
+    profil_h = np.asarray(profil_h)
+    cn2dh = np.asarray(cn2dh)
+
+    mask = profil_h < z1
+
+    zz = profil_h[mask]
+    cn2 = cn2dh[mask]
+
+    Z = len(zz)
+
+    if Z == 0:
+        if per_layer:
+            return np.zeros((len(j_idx), 0))
+        return np.zeros(len(j_idx))
+
+    # --------------------------------------------------
+    # 3. Frequency grid
+    # --------------------------------------------------
+
+    fy = np.logspace(-4, 3, num=nech)
+
+    k_full = 2.0 * np.pi * fy
+
+    k = k_full[:-1]
+    dk = np.diff(k_full)
+
+    # --------------------------------------------------
+    # 4. Precompute radial Bessel functions
+    # --------------------------------------------------
+
+    # Only one calculation per radial order
+
+    Jn2 = jv(
+        (n_unique + 1)[:, None],
+        k[None, :]
+    )**2
+
+    # Shape: (N_unique, K)
+
+    # --------------------------------------------------
+    # 5. Frequency-dependent factors
+    # --------------------------------------------------
+
+    k_pow = k**(-14.0 / 3.0)
+
+    denom = k * L0 / (2.0 * np.pi)
+
+    r = dpup / 2.0
+
+    # --------------------------------------------------
+    # 6. Integrate over atmospheric layers
+    # --------------------------------------------------
+
+    if per_layer:
+        var_n = np.zeros((len(n_unique), Z))
+    else:
+        var_n = np.zeros(len(n_unique))
+
+    for iz, h in enumerate(zz):
+
+        # Pupil radius at layer altitude
+        r1 = r * (1.0 - h / z1)
+
+        # von Karman spectrum
+        kolmo = (
+            1.0 + (r1 / denom)**2
+        )**(-11.0 / 6.0)
+
+        # Fresnel phase filter
+        fresnel = np.cos(
+            h * (k / r1)**2 / (2.0 * k0)
+        )**2
+
+        # Integration weights
+        weights = (
+            k_pow
+            * kolmo
+            * fresnel
+            * dk
+        )
+
+        # Integrate all radial orders simultaneously
+        integral = Jn2 @ weights
+
+        # Modal variance per radial order
+        variance = (
+            5.20
+            * (n_unique + 1)
+            * k0**2
+            * r1**(5.0 / 3.0)
+            * integral
+        )
+
+        if per_layer:
+            var_n[:, iz] = variance * cn2[iz]
+        else:
+            var_n += variance * cn2[iz]
+
+    # --------------------------------------------------
+    # 7. Map radial orders back to Noll indices
+    # --------------------------------------------------
+
+    return var_n[inverse]

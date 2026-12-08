@@ -11,6 +11,7 @@ class Telescope:
         wavelength: float,
         obscuration_ratio: float,
         internal_loss: float,
+        telescope_diam: float,
     ) -> None:
         """Initialize the telescope with the given parameters.
 
@@ -22,10 +23,13 @@ class Telescope:
             The ratio of the obscured area to the total area of the aperture.
         internal_loss : float
             The internal loss in the telescope.
+        telescope_diam : float
+            Diameter of the telescope [m]
         """
         self.wavelength = wavelength
         self.obscuration_ratio = obscuration_ratio
         self.internal_loss = internal_loss
+        self.telescope_diam = telescope_diam
 
     @property
     def wavelength(self) -> float:
@@ -68,6 +72,17 @@ class Telescope:
         if not 0 <= value <= 1:
             raise ValueError(f"internal_loss must be in [0, 1], got {value}")
         self._internal_loss = value
+        
+    @property
+    def telescope_diam(self) -> float:
+        """Return the telescope diameter of the transmitter [m].
+
+        """
+        return self._telescope_diam
+
+    @telescope_diam.setter
+    def telescope_diam(self, value: float) -> None:
+        self._telescope_diam = value
 
 
 class Transmitter(Telescope):
@@ -81,6 +96,7 @@ class Transmitter(Telescope):
         obscuration_ratio: float,
         internal_loss: float,
         pointing_error: float,
+        telescope_diam: float,
     ) -> None:
         """Initialize the transmitter with the given parameters.
 
@@ -100,7 +116,7 @@ class Transmitter(Telescope):
         super().__init__(
             wavelength=wavelength,
             obscuration_ratio=obscuration_ratio,
-            internal_loss=internal_loss,
+            internal_loss=internal_loss,telescope_diam=telescope_diam
         )
         self.waist_radius = waist_radius
         self.pointing_error = pointing_error
@@ -144,6 +160,7 @@ class Receiver(Telescope):
         aperture: float,
         obscuration_ratio: float,
         internal_loss: float,
+        telescope_diam: float,
     ) -> None:
         """Initialize the receiver with the given parameters.
 
@@ -161,7 +178,7 @@ class Receiver(Telescope):
         super().__init__(
             wavelength=wavelength,
             obscuration_ratio=obscuration_ratio,
-            internal_loss=internal_loss,
+            internal_loss=internal_loss, telescope_diam=telescope_diam
         )
         self.aperture = aperture
 

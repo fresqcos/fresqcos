@@ -19,7 +19,9 @@ class Atmosphere:
         cn2_profile: Union[Callable, FloatArray, float],
         wind_speed: float,
         visibility: float,
+        outer_scale: float ,
         cn2_altitudes: FloatArray | None = None,
+        
     ) -> None:
         """Initialize the atmosphere with the given parameters.
 
@@ -35,11 +37,14 @@ class Atmosphere:
         cn2_altitudes : FloatArray | None
             The altitudes in meters corresponding to the cn2_profile values if cn2_profile
             is a FloatArray. Ignored if cn2_profile is callable or scalar.
+        outer_scale : Float
+            Outer scale L0 - used for Von Karman turbulence calculation
         """
         self.cn2_altitudes = cn2_altitudes
         self.cn2_profile = cn2_profile
         self.wind_speed = wind_speed
         self.visibility = visibility
+        self.outer_scale = outer_scale
 
     @property
     def cn2_profile(self) -> Callable | float:
@@ -126,3 +131,17 @@ class Atmosphere:
                 f"cn2_altitudes must be a numpy array or None, got {type(value)}"
             )
         self._cn2_altitudes = value
+        
+    @property
+    def outer_scale(self) -> FloatArray | None:
+        """Return the altitudes corresponding to the cn2_profile values if cn2_profile is a
+        FloatArray."""
+        return self._outer_scale
+
+    @outer_scale.setter
+    def outer_scale(self, value: float)  -> None:
+        if value <= 0:
+            raise ValueError(
+                f"outer scale must be positive, got {type(value)}"
+            )
+        self._outer_scale = value
