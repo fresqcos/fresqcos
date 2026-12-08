@@ -41,8 +41,29 @@ def turbulent_phase_variance(rx_station,atmosphere,sum=False,zenith_angle=0,j_mi
     
     return var_ai
 
-def fitting_error(NOA_corr,DOGS):
-    pass
+def fitting_error(rx_station,atmosphere,jmax_OA,sum=False,zenith_angle=0,nb_rep=300):  
+    j_min = jmax_OA + 1
+    fac_elevation = np.round(1/np.cos(np.deg2rad(zenith_angle)),3)  
+    dh = atmosphere.cn2_altitudes[1:] -  atmosphere.cn2_altitudes[:-1]
+    cn2dh = atmosphere.cn2_profile(atmosphere.cn2_altitudes)[:-1] * dh * fac_elevation
+    profil_h = atmosphere.cn2_altitudes[:-1] * fac_elevation
+    
+    z1,z2 = np.inf,np.inf
+    dr,dtheta = relative_position(np.array([0,0]),np.array([0,0]),profil_h,0, np.copy(cn2dh)*0, np.copy(cn2dh)*0)
+
+  #  var_ai = (Matrices_spatio_temporal_covar_fast_exact(rx_station.receiver._telescope_diam, 2*np.pi/rx_station.receiver._wavelength, atmosphere._outer_scale, profil_h, cn2dh, nb_rep, dr, dtheta, z1, z2,cov=True, diag=True,Phase=True, nech=3_000))[1:]
+    
+    var_ai = phase_variance_diag_fast(
+    rx_station.receiver._telescope_diam, 2*np.pi/rx_station.receiver._wavelength, atmosphere._outer_scale, profil_h, cn2dh,
+    nb_rep, z1,
+    j_min=j_min,
+    nech=5000,
+    per_layer=False)
+    
+    if sum:
+        return np.sum(var_ai)
+    
+    return var_ai
 
 def temporal_error(NOA_corr,DOGS,wind,delay):
     pass
