@@ -17,9 +17,19 @@ from fresqcos.channels.collection_efficiency import (
     compute_collection_efficiency_pdf_annular_weak_turbulence,
     compute_collection_efficiency_pdf_circular_weak_turbulence,
 )
+import fresqcos.channels.fiber_coupling as smf
+import pandas as pd
 from scipy.integrate import quad
 import numpy as np
 from numbers import Real
+
+# Zernike indices look-up table
+max_n_wfs = 150  # Maximum radial index n returned by WFS
+array_of_zernike_index = smf.get_zernikes_index_range(max_n_wfs)
+lut_zernike_index_pd = pd.DataFrame(array_of_zernike_index[1:], columns=["n", "m", "j"])
+lut_zernike_index_pd["j_Noll"] = smf.calculate_j_noll(
+    lut_zernike_index_pd["n"], lut_zernike_index_pd["m"]
+)
 
 
 class LinkType(str, Enum):
@@ -1238,6 +1248,64 @@ class SatToAerialChannel(DownlinkChannel):
             )
         )
         return collection_efficiency_pdf
+
+    def compute_coupling_efficiency_pdf(self, eta_smf: np.ndarray) -> np.ndarray:
+        """Compute probability density function (PDF) of single mode fiber (SMF) coupling efficiency [Canuet et al., 2018].
+
+        ## Parameters
+        `eta_smf` : np.ndarray
+            Input random variable values to calculate pdf for.
+        ## Returns
+        `smf_pdf` : np.ndarray
+            SMF PDF for input eta.
+        """
+        z = self.channel_length_m
+        rx_aperture = self.receiver_station.receiver.aperture
+        wavelength = self.transmitter_station.transmitter.wavelength
+        obs_ratio = self.receiver_station.receiver.obscuration_ratio
+        n = np.array(lut_zernike_index_pd["n"].values)
+        rytov_var = self.compute_rytov_variance(WaveType.GAUSSIAN)
+
+        # Check of the condition for aperture averaging
+        if rytov_var < 1:
+            check = np.sqrt(wavelength * z)
+        else:
+            check = 0.36 * np.sqrt(wavelength * z) * (rytov_var ** (-3 / 5))
+        if rx_aperture < check:
+            print("Warning ! The aperture averaging hypothesis is not valid for \
+                this set of parameters. Use bigger values of receiving aperture size.")
+
+        r0 = self.compute_coherence_width(WaveType.GAUSSIAN)
+        bj2 = smf.bn2_zernike(rx_aperture, r0, n)
+
+        bj2_pointing_error_x = (
+            self.pointing_error_var_x * (np.pi * rx_aperture / wavelength / 2) ** 2
+        )
+        bj2_pointing_error_y = (
+            self.pointing_error_var_y * (np.pi * rx_aperture / wavelength / 2) ** 2
+        )
+
+        bj2[0] += bj2_pointing_error_x
+        bj2[1] += bj2_pointing_error_y
+
+        # Check if we are below the Rayleigh criterion
+        bj_wvln = np.sqrt(bj2) / (2 * np.pi)
+        bj_wlvn_max = np.max(bj_wvln)
+        if bj_wlvn_max > 0.05:
+            print(
+                f" Warning ! The maximum Zernike coefficient std in wavelenghts is {bj_wlvn_max}. \
+                The SMF PDF is accurate below the Rayleigh criterion (0.05). \
+                You may need to use higher order of correction or smaller \
+                integration time of the AO system."
+            )
+
+        beta_opt = smf.beta_opt(obs_ratio)
+        eta_smf_max = smf.eta_smf_max(obs_ratio, beta_opt)
+        print(f"Maximum SMF coupling efficiency is {eta_smf_max}.")
+        smf_pdf = smf.compute_eta_smf_probability_distribution(
+            eta_smf, eta_smf_max, bj2
+        )
+        return smf_pdf
 
     def draw_channel_pdf_sample(self) -> float:
         """Draw a random sample from the channel loss distribution."""

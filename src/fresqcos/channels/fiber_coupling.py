@@ -162,7 +162,7 @@ def geom_factor(n: int | IntArray, beta: float = 11 / 3) -> FloatArray:
         * math.sin(math.pi * (beta - 2) / 2)
         / gamma((2 * n + 4 + beta) / 2)
     )
-    return FloatArray(g)
+    return g
 
 
 def bn2_zernike(rx_diameter: float, r_0: float, n: int | IntArray) -> FloatArray:
@@ -184,7 +184,7 @@ def bn2_zernike(rx_diameter: float, r_0: float, n: int | IntArray) -> FloatArray
             Value(s) of bn2.
     """
     zernikes = (rx_diameter / r_0) ** (5 / 3) * geom_factor(n)
-    return FloatArray(zernikes)
+    return zernikes
 
 
 def bn2(rx_diameter: float, r_0: float, n: int | IntArray, obs: float) -> FloatArray:
@@ -224,7 +224,7 @@ def bn2(rx_diameter: float, r_0: float, n: int | IntArray, obs: float) -> FloatA
 
     result = constant_term * part1 * part2
 
-    return FloatArray(result)
+    return result
 
 
 def eta_ao(bj2: list) -> float:
@@ -293,7 +293,7 @@ def compute_eta_xi_probability_distribution(
     integral = quad_vec(integrand, 0, np.inf)[0]
     result = integral / np.pi
 
-    return FloatArray(result)
+    return result
 
 
 def compute_eta_smf_probability_distribution(
@@ -323,7 +323,7 @@ def compute_eta_smf_probability_distribution(
         / eta_smf
     )
 
-    return FloatArray(result)
+    return result
 
 
 def compute_attenuation_factors(

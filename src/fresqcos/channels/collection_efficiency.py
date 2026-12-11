@@ -139,58 +139,58 @@ def compute_collection_efficiency_pdf_annular_weak_turbulence(
     if waist_radius <= 0 or r_max <= 0 or n_r < 100:
         raise ValueError("Invalid waist_radius, r_max or n_r.")
 
-    eta_maxer_outer, shape_outer, scale_outer = (
-        compute_circular_aperture_parameters(
-            rx_radius, waist_radius
-        )
+    eta_maxer_outer, shape_outer, scale_outer = compute_circular_aperture_parameters(
+        rx_radius, waist_radius
     )
 
     b_outer = rx_radius * scale_outer
 
     if obstr_radius > 0:
-        eta_max_inner, shape_inner, scale_inner = (
-            compute_circular_aperture_parameters(
-                obstr_radius, waist_radius
-            )
+        eta_max_inner, shape_inner, scale_inner = compute_circular_aperture_parameters(
+            obstr_radius, waist_radius
         )
         b_inner = obstr_radius * scale_inner
 
     def eta_max(r):
-        outer = eta_maxer_outer * np.exp(
-            -(r / b_outer)**shape_outer
-        )
+        outer = eta_maxer_outer * np.exp(-((r / b_outer) ** shape_outer))
 
         if obstr_radius == 0:
             return outer
 
-        inner = eta_max_inner * np.exp(
-            -(r / b_inner)**shape_inner
-        )
+        inner = eta_max_inner * np.exp(-((r / b_inner) ** shape_inner))
 
         return outer - inner
 
     def eta_max_deriv(r):
         outer = (
-            -eta_maxer_outer * shape_outer / b_outer
-            * (r / b_outer)**(shape_outer - 1)
-            * np.exp(-(r / b_outer)**shape_outer)
+            -eta_maxer_outer
+            * shape_outer
+            / b_outer
+            * (r / b_outer) ** (shape_outer - 1)
+            * np.exp(-((r / b_outer) ** shape_outer))
         )
 
         if obstr_radius == 0:
             return outer
 
         inner = (
-            eta_max_inner * shape_inner / b_inner
-            * (r / b_inner)**(shape_inner - 1)
-            * np.exp(-(r / b_inner)**shape_inner)
+            eta_max_inner
+            * shape_inner
+            / b_inner
+            * (r / b_inner) ** (shape_inner - 1)
+            * np.exp(-((r / b_inner) ** shape_inner))
         )
 
         return outer + inner
 
-    radial_samples = np.unique(np.concatenate([
-        np.linspace(0, r_max, n_r // 2),
-        np.geomspace(r_max * 1e-12, r_max, n_r // 2)
-    ]))
+    radial_samples = np.unique(
+        np.concatenate(
+            [
+                np.linspace(0, r_max, n_r // 2),
+                np.geomspace(r_max * 1e-12, r_max, n_r // 2),
+            ]
+        )
+    )
 
     derivatives = eta_max_deriv(radial_samples)
 
@@ -204,10 +204,7 @@ def compute_collection_efficiency_pdf_annular_weak_turbulence(
 
     stationary_points = [
         brentq(
-            eta_max_deriv,
-            radial_samples[i],
-            radial_samples[i + 1],
-            xtol=1e-12 * r_max
+            eta_max_deriv, radial_samples[i], radial_samples[i + 1], xtol=1e-12 * r_max
         )
         for i in sign_changes
     ]
@@ -245,14 +242,11 @@ def compute_collection_efficiency_pdf_annular_weak_turbulence(
                 lambda r: eta_max(r) - efficiency,
                 radius_left,
                 radius_right,
-                xtol=1e-12 * r_max
+                xtol=1e-12 * r_max,
             )
 
             slope = abs(eta_max_deriv(radius))
 
-            pdf[index] += (
-                radial_pdf(radius) / slope
-                if slope > 0 else np.inf
-            )
+            pdf[index] += radial_pdf(radius) / slope if slope > 0 else np.inf
 
     return pdf
